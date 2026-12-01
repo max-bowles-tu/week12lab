@@ -8,133 +8,213 @@
   </head>
     <body>
 
-<button id="trig" type="button">Play note</button>
-
+<button id="trig1" type="button1">Play Synth</button>
+<button id="stop1" type="button2">Stop Synth</button>
 <p>
-Delay time <input id="time" type="range" min="10" max="2000" value="350">
+Synth Delay <input id="time1" type="range" min="10" max="2000" value="350">
 <br>
-Feedback <input id="fb" type="range" min="0" max="95" value="50">
+Synth Feedback <input id="fb1" type="range" min="0" max="95" value="50">
 <br>
-Modultor <input id="fb" type="range" min="0" max="95" value="50">
+Synth Mod Speed <input id="mod1" type="range" min="0" max="95" value="50">
 </p>
-
-
+<br>
+<button id="trig2" type="button3">Play FM</button>
+<button id="stop2" type="button4">Stop FM</button>
+<p>
+FM Mod Speed <input id="mod2" type="range" min="0" max="95" value="50">
+<br>
+FM Index <input id="index2" type="range" min="0" max="95" value="50">
+<br>
+FM Delay <input id="time2" type="range" min="10" max="2000" value="350">
+<br>
+FM Feedback <input id="fb2" type="range" min="0" max="95" value="50">
+<br>
+</p>
 <script>
-
 const ctx = new AudioContext();
 
-const master = new GainNode(ctx)
+const master = new GainNode(ctx);
 master.gain.value = 0.1;
 
+const delay = new DelayNode(ctx, { maxDelayTime: 2.5 });
+delay.delayTime = 0.35;
 
-const delay = new DelayNode(ctx, { maxDelayTime: 2.5})
-
-delay.delayTime = 0.35
-
-const feedback = new GainNode(ctx)
+const feedback = new GainNode(ctx);
 feedback.gain.value = 0.5;
 
-const DelFilter = new BiquadFilterNode(ctx)
-DelFilter.type = "bandpass"
-DelFilter.frequency.value = 2000;
-
+const delayFilter = new BiquadFilterNode(ctx);
+delayFilter.type = "bandpass";
+delayFilter.frequency.value = 2000;
 
 delay.connect(feedback);
-feedback.connect(DelFilter);
-DelFilter.connect(delay);
-
-
+feedback.connect(delayFilter);
+delayFilter.connect(delay);
 delay.connect(master);
 master.connect(ctx.destination);
 
-// Everything above is built once. The code below runs on every click
-// and builds a brand new note each time.
-function playNote(frequency, filterCutOff) 
+const midiPitches = [36, 38, 41, 43, 46, 24];
+const multArray = [20, 40, 80, 160, 320];
 
-{
+function randomPitch() {
+  const midi = midiPitches[Math.floor(Math.random() * midiPitches.length)];
+  return 440 * 2 ** ((midi - 69) / 12);
+}
 
+function randomFilterMultiplier() {
+  return multArray[Math.floor(Math.random() * multArray.length)];
+}
+
+const synthNodes = [];
+
+function playNote(frequency, filterCutOff) {
   ctx.resume();
-
-  // "Now" on the audio clock. All the timings below are offsets from this.
   const t = ctx.currentTime;
+  const dur = 7;
 
-
-  const osc1 = new OscillatorNode(ctx)
-  osc1.type = "sawtooth";
-  osc1.frequency.value = frequency;
+  const osc = new OscillatorNode(ctx);
+  osc.type = "triangle";
+  osc.frequency.value = frequency;
 
   const filter = new BiquadFilterNode(ctx);
-  filter.type = "lowpass"
+  filter.type = "lowpass";
   filter.frequency.value = frequency * filterCutOff;
-  filter.Q = 50
+  filter.Q.value = 5;
 
   const filterLFO = new OscillatorNode(ctx);
   filterLFO.type = "sine";
-  filterLFO.frequency.value = 1 
+  filterLFO.frequency.value = Number(document.querySelector("#mod1").value) / 100;
 
-  const LFOdepth = new GainNode(ctx);
-  LFOdepth.gain.value = (frequency * filterCutOff) * 2/3
+  const lfoDepth = new GainNode(ctx);
+  lfoDepth.gain.value = frequency * filterCutOff * 2 / 3;
 
-  filterLFO.connect(LFOdepth);
-  LFOdepth.connect(filter.frequency);
+  const env = new GainNode(ctx);
+  env.gain.setValueAtTime(0, t);
+  env.gain.linearRampToValueAtTime(1, t + dur * 0.5);
+  env.gain.linearRampToValueAtTime(0.3, t + dur * 0.55);
+  env.gain.setValueAtTime(0.2, t + dur * 0.9);
+  env.gain.linearRampToValueAtTime(0, t + dur);
 
-  const dur = 7
-  const env = new GainNode(ctx)
-  env.gain.value = 0;
-
-  env.gain.setValueAtTime(0, t);                     // start silent
-  env.gain.linearRampToValueAtTime(1, t + dur*0.5);     // Attack
-  env.gain.linearRampToValueAtTime(0.3, t + dur*0.55);    // Decay
-  //env.gain.setValueAtTime(0.2, t + dur*0.9);             // Sustain
-  env.gain.linearRampToValueAtTime(0, t + dur);      // Release
-
-  osc1.connect(filter);
+  filterLFO.connect(lfoDepth);
+  lfoDepth.connect(filter.frequency);
+  osc.connect(filter);
   filter.connect(env);
-  env.connect(master);  // straight to the speakers (the "dry" sound)
-  env.connect(delay);   // into the delay loop (the echoes, or "wet" sound)
+  env.connect(master);
+  env.connect(delay);
 
-  // Start the tone now, and stop it just after the release has finished.
-  // A stopped node with nothing referring to it is cleaned up by the browser.
-  osc1.start(t);
+  osc.start(t);
   filterLFO.start(t);
-  osc1.stop(t + dur);
+  osc.stop(t + dur);
   filterLFO.stop(t + dur);
+  synthNodes.push({ osc, filterLFO });
+}
+
+let fmNodes = null;
+
+function startFM() {
+  ctx.resume();
+  if (fmNodes) return;
+
+  const carrier = new OscillatorNode(ctx);
+  carrier.frequency.value = 220;
+  carrier.type = "sine";
+
+  const carrierGain = new GainNode(ctx);
+  carrierGain.gain.value = 0.1;
+
+  const modulator = new OscillatorNode(ctx);
+  modulator.type = "sine";
+  modulator.frequency.value = 55;
+
+  const modulatorGain = new GainNode(ctx);
+  modulatorGain.gain.value = 4000 * (Number(document.querySelector("#index2").value) / 95);
+
+  const filter = new BiquadFilterNode(ctx);
+  filter.type = "lowpass";
+  filter.frequency.value = 1200;
+  filter.Q.value = 20;
+
+  const filterMod = new OscillatorNode(ctx);
+  filterMod.frequency.value = Number(document.querySelector("#mod2").value) / 100;
+  filterMod.type = "square";
+
+  const filterModGain = new GainNode(ctx);
+  filterModGain.gain.value = 1000;
+
+  filterMod.connect(filterModGain);
+  filterModGain.connect(filter.frequency);
+  modulator.connect(modulatorGain);
+  modulatorGain.connect(carrier.frequency);
+  carrier.connect(carrierGain);
+  carrierGain.connect(filter);
+  filter.connect(master);
+  filter.connect(delay);
+
+  carrier.start();
+  modulator.start();
+  filterMod.start();
+
+  fmNodes = { carrier, modulator, filterMod };
+}
+
+function stopFM() {
+  if (!fmNodes) return;
+  fmNodes.carrier.stop();
+  fmNodes.modulator.stop();
+  fmNodes.filterMod.stop();
+  fmNodes = null;
+}
+
+document.querySelector("#trig1").onclick = () => {
+  playNote(randomPitch(), randomFilterMultiplier());
 };
 
+document.querySelector("#stop1").onclick = () => {
+  for (const nodes of synthNodes) {
+    try { nodes.osc.stop(); } catch (_) {}
+    try { nodes.filterLFO.stop(); } catch (_) {}
+  }
+  synthNodes.length = 0;
+};
 
-   // 1. Define the array of choices
-        const midiPitches = [36, 38, 41, 43, 46, 24];
+document.querySelector("#trig2").onclick = startFM;
+document.querySelector("#stop2").onclick = stopFM;
 
-        // 2. Create the random picker function
-        const randomPitch = function() {
-            let randomMidiNote = midiPitches[Math.floor(Math.random() * midiPitches.length)];
-            
-            let newFreq = 440 * 2 ** ((randomMidiNote - 69) / 12);
-
-            return newFreq;
-        }
-
-        const MultArray = [20, 40, 80, 160, 320]
-        const filterFreq = function()
-            {
-                let filterMult = MultArray[Math.floor(Math.random() * MultArray.length)];
-              
-
-                return filterMult
-                        }
-    
-
-document.querySelector("#trig").onclick = () => playNote(randomPitch(), filterFreq());
-       
-
-// Delay time slider
-document.getElementById('time').addEventListener('input', function (e) {
-  delay.delayTime.setTargetAtTime(e.target.value / 1000, ctx.currentTime, 0.05);
+document.querySelector("#time1").addEventListener("input", (event) => {
+  delay.delayTime.setTargetAtTime(Number(event.target.value) / 1000, ctx.currentTime, 0.02);
 });
 
-// Feedback slider.
-document.getElementById('fb').addEventListener('input', function (e) {
-  feedback.gain.setTargetAtTime(e.target.value / 100, ctx.currentTime, 0.02);
+document.querySelector("#fb1").addEventListener("input", (event) => {
+  feedback.gain.setTargetAtTime(Number(event.target.value) / 100, ctx.currentTime, 0.02);
+});
+
+document.querySelector("#mod1").addEventListener("input", (event) => {
+  for (const nodes of synthNodes) {
+    // The live LFO nodes are stopped after 7 seconds, so this lookup is harmless if stale.
+    if (nodes.filterLFO) {
+      nodes.filterLFO.frequency.setTargetAtTime(Number(event.target.value) / 100, ctx.currentTime, 0.02);
+    }
+  }
+});
+
+document.querySelector("#mod2").addEventListener("input", (event) => {
+  if (fmNodes) {
+    fmNodes.filterMod.frequency.setTargetAtTime(Number(event.target.value) / 100, ctx.currentTime, 0.02);
+  }
+});
+
+document.querySelector("#index2").addEventListener("input", (event) => {
+  // Index is represented directly by the FM carrier modulation depth.
+  if (fmNodes) {
+    fmNodes.modulatorGain.gain.setTargetAtTime(4000 * Number(event.target.value) / 95, ctx.currentTime, 0.02);
+  }
+});
+
+document.querySelector("#time2").addEventListener("input", (event) => {
+  delay.delayTime.setTargetAtTime(Number(event.target.value) / 1000, ctx.currentTime, 0.02);
+});
+
+document.querySelector("#fb2").addEventListener("input", (event) => {
+  feedback.gain.setTargetAtTime(Number(event.target.value) / 100, ctx.currentTime, 0.02);
 });
 </script>
 
